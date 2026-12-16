@@ -8,8 +8,13 @@ const quizRange = document.querySelector('#quiz-range');
 const quizError = document.querySelector('#quiz-error');
 const quizArea = document.querySelector('#quiz-area');
 let activeButton = null;
+const five = new URLSearchParams(location.search).get('level') === '5';
+const words = five ? FIVE_WORDS : LEVEL_FOUR_WORDS;
+document.querySelectorAll('nav a')[five ? 1 : 0].setAttribute('aria-current','page');
+if (five) document.title = document.querySelector('h1').textContent = 'Level 5 英文單字';
 
 const IPA_VOWELS = {
+  AX:'ʌ', RX:'ɝ',
   AA: String.fromCharCode(0x0251), AE: String.fromCharCode(0x00e6), AH: String.fromCharCode(0x0259),
   AO: String.fromCharCode(0x0254), AW: `a${String.fromCharCode(0x028a)}`, AY: `a${String.fromCharCode(0x026a)}`,
   EH: String.fromCharCode(0x025b), ER: String.fromCharCode(0x025a), EY: `e${String.fromCharCode(0x026a)}`,
@@ -45,6 +50,16 @@ function vowelGroupAt(word, index) {
 }
 
 function appendAnnotatedWord(parent, rawWord) {
+  if (five) {
+    const unit = document.createElement('span');
+    unit.className = 'sound-unit';
+    unit.textContent = rawWord;
+    const label = document.createElement('small');
+    label.textContent = vowelSounds(rawWord);
+    unit.append(label);
+    parent.append(unit);
+    return;
+  }
   const vowels = WORD_VOWELS[rawWord.toLowerCase()];
   if (!vowels) { parent.append(rawWord); return; }
   const groups = [];
@@ -74,7 +89,7 @@ function appendAnnotatedWord(parent, rawWord) {
 }
 
 function appendAnnotatedText(parent, text, skipFunctionWords = false) {
-  const tokens = text.match(/[A-Za-z]+(?:'[A-Za-z]+)?|[^A-Za-z]+/g) || [text];
+  const tokens = text.match(/[ap]\.m\.|[A-Za-z]+(?:'[A-Za-z]+)?|[^A-Za-z]+/gi) || [text];
   tokens.forEach((token) => {
     if (/^[A-Za-z]/.test(token)) {
       if (skipFunctionWords && NO_SENTENCE_IPA.has(token.toLowerCase())) parent.append(token);
@@ -97,7 +112,8 @@ function speak(word, button) {
   activeButton = button;
   button.classList.add('is-speaking');
   stopButton.disabled = false;
-  status.textContent = `正在播放：${word}`;
+  status.textContent = button.classList.contains('quiz-replay') ? '正在播放聽力題' : `正在播放：${word}`;
+  if (five) word = word.replace(/ \((es|s)\)$/, '').replace(/^PE /,'P E ').replace(/^([ap])\.m\.$/i, '$1 M');
   const utterance = new SpeechSynthesisUtterance(word.replaceAll(/[()]/g, '').replaceAll('…', ''));
   utterance.lang = 'en-US';
   utterance.rate = 0.72;
@@ -109,18 +125,18 @@ function speak(word, button) {
 
 function render() {
   const query = search.value.trim().toLocaleLowerCase();
-  const matches = LEVEL_FOUR_WORDS.filter(({ word, meaning }) => `${word}${meaning}`.toLocaleLowerCase().includes(query));
+  const matches = words.filter(({ word, meaning }) => `${word}${meaning}`.toLocaleLowerCase().includes(query));
   count.textContent = `共 ${matches.length} 個單字`;
   list.replaceChildren();
   if (!matches.length) { list.innerHTML = '<p class="empty">找不到相符的單字。</p>'; return; }
-  matches.forEach(({ id, word, meaning }) => {
+  matches.forEach(({ id, word, meaning, sentence = EXAMPLES[word] }) => {
     const card = document.createElement('article'); card.className = 'word-card';
     const number = document.createElement('span'); number.className = 'number'; number.textContent = `No. ${String(id).padStart(3, '0')}`;
     const button = document.createElement('button'); button.className = 'word'; button.type = 'button'; appendAnnotatedText(button, word);
     button.setAttribute('aria-label', `播放 ${word}`); button.addEventListener('click', () => speak(word, button));
     const translation = document.createElement('p'); translation.className = 'meaning'; translation.textContent = meaning;
-    const example = document.createElement('button'); example.className = 'example'; example.type = 'button'; appendAnnotatedText(example, EXAMPLES[word], true);
-    example.setAttribute('aria-label', `播放例句：${EXAMPLES[word]}`); example.addEventListener('click', () => speak(EXAMPLES[word], example));
+    const example = document.createElement('button'); example.className = 'example'; example.type = 'button'; appendAnnotatedText(example, sentence, true);
+    example.setAttribute('aria-label', `播放例句：${sentence}`); example.addEventListener('click', () => speak(sentence, example));
     card.append(number, button, translation, example); list.append(card);
   });
 }
@@ -130,11 +146,17 @@ function shuffle(items) {
 }
 
 function vowelSounds(word) {
+  if (five) return (word.toLowerCase().match(/[ap]\.m\.|[a-z']+/g)||[]).flatMap(w => FIVE_VOWELS[w] || []).map(v => '/' + IPA_VOWELS[v] + '/').join(' ');
   return (word.match(/[A-Za-z]+/g) || []).flatMap((part) => (WORD_VOWELS[part.toLowerCase()] || []).map((sound) => `/${IPA_VOWELS[sound]}/`)).join(' ');
 }
 
 function makeChoices(answer, pool) {
-  return shuffle([answer, ...shuffle(pool.filter((item) => item.word !== answer.word)).slice(0, 3)]);
+  const others = new Map(pool.map(item => [item.word,item]));
+  others.delete(answer.word);
+  if (answer.kind === 'pronunciation') {
+    for (const word of others.keys()) if (vowelSounds(word) === vowelSounds(answer.word)) others.delete(word);
+  }
+  return shuffle([answer, ...shuffle([...others.values()]).slice(0, 3)]);
 }
 
 function showQuestion(questions, index, score) {
@@ -175,7 +197,10 @@ function showQuestion(questions, index, score) {
     type.textContent = '拼字題'; prompt.textContent = `請拼出「${question.meaning}」的英文單字。`;
     const input = document.createElement('input'); input.type = 'text'; input.className = 'quiz-spelling'; input.autocomplete = 'off'; input.placeholder = '輸入英文單字';
     const button = document.createElement('button'); button.type = 'button'; button.className = 'quiz-next'; button.textContent = '確認答案';
-    button.addEventListener('click', () => next(input.value.trim().toLowerCase() === question.word.toLowerCase())); quizArea.append(input, button);
+    const answers = [question.word.toLowerCase()];
+    const parts = answers[0].match(/^(.+) \((.+)\)$/);
+    if (five && parts) answers.push(parts[1], /^(es|s)$/.test(parts[2]) ? parts[1]+parts[2] : parts[2]);
+    button.addEventListener('click', () => next(answers.includes(input.value.trim().toLowerCase().replaceAll('’',"'")))); quizArea.append(input, button);
   }
   quizArea.prepend(progress, type, prompt); quizArea.append(feedback);
 }
@@ -185,7 +210,7 @@ quizForm.addEventListener('submit', (event) => {
   const match = quizRange.value.trim().match(/^(\d+)\s*-\s*(\d+)$/);
   if (!match) { quizError.textContent = '請輸入範圍，例如 61-65。'; return; }
   const start = Number(match[1]); const end = Number(match[2]);
-  const selected = LEVEL_FOUR_WORDS.filter((item) => item.id >= Math.min(start, end) && item.id <= Math.max(start, end));
+  const selected = words.filter((item) => item.id >= Math.min(start, end) && item.id <= Math.max(start, end));
   if (!selected.length) { quizError.textContent = '這個範圍沒有單字，請重新輸入。'; return; }
   quizError.textContent = ''; quizArea.hidden = false;
   const questions = shuffle(selected).map((item, index) => ({ ...item, pool: selected, kind: ['pronunciation', 'listening', 'spelling'][index % 3] }));
